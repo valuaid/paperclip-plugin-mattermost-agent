@@ -325,18 +325,50 @@ export function createMattermostPlugin(deps: WorkerTestDeps = {}) {
         }
       });
 
-      const raw = await ctx.config.get();
-      await applyScopeConfig(ctx, "__instance__", raw).catch((err) => {
-        ctx.logger.warn("Initial Mattermost config load deferred", {
-          error: err instanceof Error ? err.message : String(err),
-        });
-      });
+      // Do not call ctx.config.get() without a companyId during setup(): Paperclip 2026.12+
+      // rejects unscoped config.get calls. Normal activation delivers config via onConfigChanged();
+      // for worker restarts, fall back to re-fetching saved companyIds via ctx.config.get(companyId).
+      const bootTimer = setTimeout(() => {
+        if (runtimes.size > 0) return;
+        void ctx.state
+          .get({ scopeKind: "instance", stateKey: "configured-companies" })
+          .then(async (saved) => {
+            if (runtimes.size > 0 || !Array.isArray(saved)) return;
+            for (const companyId of saved) {
+              if (typeof companyId !== "string" || !companyId) continue;
+              try {
+                const companyCfg = await ctx.config.get(companyId);
+                await applyScopeConfig(ctx, companyId, companyCfg, companyId);
+              } catch (err) {
+                ctx.logger.warn("Deferred company config load failed", {
+                  companyId,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              }
+            }
+          })
+          .catch(() => {});
+      }, 5_000);
+      bootTimer.unref?.();
     },
 
     async onConfigChanged(newConfig, changeCtx) {
       const ctx = currentContext;
       if (!ctx) return;
       const scopeKey = changeCtx?.companyId ?? "__instance__";
+      if (changeCtx?.companyId) {
+        const existing =
+          ((await ctx.state.get({
+            scopeKind: "instance",
+            stateKey: "configured-companies",
+          })) as string[] | null) ?? [];
+        if (!existing.includes(changeCtx.companyId)) {
+          await ctx.state.set(
+            { scopeKind: "instance", stateKey: "configured-companies" },
+            [...existing, changeCtx.companyId],
+          );
+        }
+      }
       await applyScopeConfig(ctx, scopeKey, newConfig, changeCtx?.companyId ?? undefined);
     },
 
