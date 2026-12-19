@@ -10,10 +10,15 @@ import { SEEN_EVENT_IDS_CAP, stateKey } from "./constants.js";
  */
 export async function hasEventBeenSeen(
   ctx: PluginContext,
+  companyId: string,
   agentId: string,
   eventId: string,
 ): Promise<boolean> {
-  const scope = { scopeKind: "instance" as const, stateKey: stateKey.seenEventIds(agentId) };
+  const scope = {
+    scopeKind: "company" as const,
+    scopeId: companyId,
+    stateKey: stateKey.seenEventIds(agentId),
+  };
   const existing = (await ctx.state.get(scope)) as string[] | null;
   return (existing ?? []).includes(eventId);
 }
@@ -23,10 +28,15 @@ export async function hasEventBeenSeen(
  */
 export async function markEventSeen(
   ctx: PluginContext,
+  companyId: string,
   agentId: string,
   eventId: string,
 ): Promise<void> {
-  const scope = { scopeKind: "instance" as const, stateKey: stateKey.seenEventIds(agentId) };
+  const scope = {
+    scopeKind: "company" as const,
+    scopeId: companyId,
+    stateKey: stateKey.seenEventIds(agentId),
+  };
   const existing = (await ctx.state.get(scope)) as string[] | null;
   const seenIds = existing ?? [];
   if (seenIds.includes(eventId)) return;

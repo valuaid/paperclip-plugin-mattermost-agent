@@ -122,11 +122,13 @@ function formatCommentWithAttribution(
 
 async function readThreadMap(
   ctx: PluginContext,
+  companyId: string,
   agentId: string,
 ): Promise<Record<string, string>> {
   return (
     ((await ctx.state.get({
-      scopeKind: "instance",
+      scopeKind: "company",
+      scopeId: companyId,
       stateKey: stateKey.threadIssueMap(agentId),
     })) as Record<string, string> | null) ?? {}
   );
@@ -134,11 +136,13 @@ async function readThreadMap(
 
 async function readChannelMap(
   ctx: PluginContext,
+  companyId: string,
   agentId: string,
 ): Promise<Record<string, ChannelEntry>> {
   return (
     ((await ctx.state.get({
-      scopeKind: "instance",
+      scopeKind: "company",
+      scopeId: companyId,
       stateKey: stateKey.issueChannelMap(agentId),
     })) as Record<string, ChannelEntry> | null) ?? {}
   );
@@ -146,16 +150,17 @@ async function readChannelMap(
 
 async function persistThreadMaps(
   ctx: PluginContext,
+  companyId: string,
   agentId: string,
   threadMap: Record<string, string>,
   channelMap: Record<string, ChannelEntry>,
 ): Promise<void> {
   await ctx.state.set(
-    { scopeKind: "instance", stateKey: stateKey.threadIssueMap(agentId) },
+    { scopeKind: "company", scopeId: companyId, stateKey: stateKey.threadIssueMap(agentId) },
     threadMap,
   );
   await ctx.state.set(
-    { scopeKind: "instance", stateKey: stateKey.issueChannelMap(agentId) },
+    { scopeKind: "company", scopeId: companyId, stateKey: stateKey.issueChannelMap(agentId) },
     channelMap,
   );
 }
@@ -355,8 +360,8 @@ async function handleNewConversation(
   });
 
   const [threadMap, channelMap] = await Promise.all([
-    readThreadMap(ctx, agent.agentId),
-    readChannelMap(ctx, agent.agentId),
+    readThreadMap(ctx, agent.companyId, agent.agentId),
+    readChannelMap(ctx, agent.companyId, agent.agentId),
   ]);
   threadMap[mapKey] = issue.id;
   channelMap[issue.id] = {
@@ -364,7 +369,7 @@ async function handleNewConversation(
     rootId: replyRootId,
     channelType,
   };
-  await persistThreadMaps(ctx, agent.agentId, threadMap, channelMap);
+  await persistThreadMaps(ctx, agent.companyId, agent.agentId, threadMap, channelMap);
 
   const displayName =
     (await client.getUserDisplayName(post.user_id)) ||
@@ -447,6 +452,27 @@ async function handleContinuation(
 // Main inbound entrypoint
 // ---------------------------------------------------------------------------
 
+function isInvocationScopeError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes("Missing or unknown invocation scope");
+}
+
+async function withScopeRetry<T>(fn: () => Promise<T>): Promise<T> {
+  const delays = [300, 600, 1200];
+  let attempt = 0;
+  for (;;) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (attempt >= delays.length || !isInvocationScopeError(err)) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, delays[attempt]));
+      attempt += 1;
+    }
+  }
+}
+
 export async function handleMattermostPost(
   ctx: PluginContext,
   agent: ResolvedAgentConfig,
@@ -462,15 +488,17 @@ export async function handleMattermostPost(
 
   inFlightPostIds.add(flightKey);
   try {
-    if (await hasEventBeenSeen(ctx, agent.agentId, dedupeId)) {
-      return false;
-    }
+    return await withScopeRetry(async () => {
+      if (await hasEventBeenSeen(ctx, agent.companyId, agent.agentId, dedupeId)) {
+        return false;
+      }
 
-    const processed = await routeMattermostPost(ctx, agent, client, posted);
-    if (processed) {
-      await markEventSeen(ctx, agent.agentId, dedupeId);
-    }
-    return processed;
+      const processed = await routeMattermostPost(ctx, agent, client, posted);
+      if (processed) {
+        await markEventSeen(ctx, agent.companyId, agent.agentId, dedupeId);
+      }
+      return processed;
+    });
   } finally {
     inFlightPostIds.delete(flightKey);
   }
@@ -486,7 +514,7 @@ async function routeMattermostPost(
 
   // 1. Direct message (1:1 DM)
   if (channelType === "D") {
-    const threadMap = await readThreadMap(ctx, agent.agentId);
+    const threadMap = await readThreadMap(ctx, agent.companyId, agent.agentId);
     if (agent.dmThreadMode === "single-channel") {
       const key = dmChannelKey(post.channel_id);
       const replyRootId = post.root_id || "";
@@ -514,7 +542,7 @@ async function routeMattermostPost(
   // 2. Public channel ("O"), Private channel ("P"), or Group DM ("G"):
   //    a) Explicit @mention of this bot
   if (postMentionsBot(post, agent.bot.username)) {
-    const threadMap = await readThreadMap(ctx, agent.agentId);
+    const threadMap = await readThreadMap(ctx, agent.companyId, agent.agentId);
     const rootId = post.root_id || post.id;
     const key = channelThreadKey(post.channel_id, rootId);
     const existingIssueId = threadMap[key];
@@ -528,7 +556,7 @@ async function routeMattermostPost(
 
   //    b) Untagged follow-up inside an already-tracked thread
   if (post.root_id) {
-    const threadMap = await readThreadMap(ctx, agent.agentId);
+    const threadMap = await readThreadMap(ctx, agent.companyId, agent.agentId);
     const key = channelThreadKey(post.channel_id, post.root_id);
     const existingIssueId = threadMap[key];
     if (existingIssueId) {

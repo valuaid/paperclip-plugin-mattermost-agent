@@ -272,4 +272,30 @@ describe("handleMattermostPost integration", () => {
     expect(bodies).toContain("Unsupported attachment received: \"archive.zip\"");
     expect(bodies).toContain("Skipped \"huge.bin\" — file too large");
   });
+
+  it("retries transient 'Missing or unknown invocation scope' errors", async () => {
+    const harness = createTestHarness({ manifest });
+    harness.seed({
+      companies: [{ id: "company-1", name: "ValuAid" } as never],
+      agents: [{ id: "agent-1", companyId: "company-1", name: "Stan", status: "idle" } as never],
+    });
+    const { client } = createMockClient();
+
+    const originalGet = harness.ctx.state.get.bind(harness.ctx.state);
+    let failures = 0;
+    harness.ctx.state.get = async (input) => {
+      if (failures < 2) {
+        failures += 1;
+        throw new Error("Missing or unknown invocation scope");
+      }
+      return originalGet(input);
+    };
+
+    const processed = await handleMattermostPost(harness.ctx, AGENT, client, {
+      channelType: "D",
+      post: { id: "dm-retry-1", user_id: "user-alice", channel_id: "dm-chan", message: "retry test" },
+    });
+    expect(processed).toBe(true);
+    expect(failures).toBe(2);
+  });
 });

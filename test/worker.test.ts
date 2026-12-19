@@ -93,7 +93,11 @@ describe("Mattermost plugin worker", () => {
 
     // Seed an issue + channel map + agent comment and emit issue.comment.created
     await harness.ctx.state.set(
-      { scopeKind: "instance", stateKey: stateKey.issueChannelMap("agent-1") },
+      {
+        scopeKind: "company",
+        scopeId: "company-1",
+        stateKey: stateKey.issueChannelMap("agent-1"),
+      },
       {
         "issue-1": { channelId: "chan-1", rootId: "root-1", channelType: "O" },
       },

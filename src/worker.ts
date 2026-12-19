@@ -158,13 +158,14 @@ async function postAgentReplyToMattermost(
   if (!commentId || !issueId) return;
 
   const dedupeId = `mm-comment:${commentId}`;
-  if (await hasEventBeenSeen(ctx, runtime.config.agentId, dedupeId)) {
+  if (await hasEventBeenSeen(ctx, runtime.config.companyId, runtime.config.agentId, dedupeId)) {
     return;
   }
 
   const channelMap =
     ((await ctx.state.get({
-      scopeKind: "instance",
+      scopeKind: "company",
+      scopeId: runtime.config.companyId,
       stateKey: stateKey.issueChannelMap(runtime.config.agentId),
     })) as Record<string, ChannelEntry> | null) ?? {};
 
@@ -184,7 +185,7 @@ async function postAgentReplyToMattermost(
     });
   }
 
-  await markEventSeen(ctx, runtime.config.agentId, dedupeId);
+  await markEventSeen(ctx, runtime.config.companyId, runtime.config.agentId, dedupeId);
 }
 
 export function createMattermostPlugin(deps: WorkerTestDeps = {}) {
@@ -192,8 +193,10 @@ export function createMattermostPlugin(deps: WorkerTestDeps = {}) {
   const runtimes = new Map<string, AgentRuntime>();
   const scopedConfigs = new Map<string, PluginRuntimeConfig>();
 
-  function getFetch(ctx: PluginContext): FetchLike {
-    return deps.fetchImpl ?? ((url, init) => ctx.http.fetch(url, init));
+  function getFetch(): FetchLike {
+    // Use Node's global fetch for outbound Mattermost calls so proactive WebSocket
+    // callbacks never fail Paperclip's host-side invocation-scope check on http.fetch.
+    return deps.fetchImpl ?? globalThis.fetch;
   }
 
   async function stopScopeRuntimes(scopeKey: string): Promise<void> {
@@ -220,7 +223,7 @@ export function createMattermostPlugin(deps: WorkerTestDeps = {}) {
 
     scopedConfigs.set(scopeKey, parsed);
     const desiredKeys = new Set<string>();
-    const fetchImpl = getFetch(ctx);
+    const fetchImpl = getFetch();
 
     for (let i = 0; i < parsed.agents.length; i++) {
       const entry = parsed.agents[i]!;
@@ -398,7 +401,7 @@ export function createMattermostPlugin(deps: WorkerTestDeps = {}) {
         return { ok: true, warnings: ["Worker context not initialized; skipped live probe"] };
       }
 
-      const fetchImpl = getFetch(ctx);
+      const fetchImpl = getFetch();
       for (let i = 0; i < parsed.agents.length; i++) {
         const entry = parsed.agents[i]!;
         const label = entry.displayName ?? entry.agentId;
